@@ -6,12 +6,6 @@ import {
 import { Avatar } from "./Avatar"
 import "./MemberDashboard.css"
 
-/** จำนวนงานที่ปิดขั้นต่ำก่อนจะเชื่อเปอร์เซ็นต์ในหน้านี้ได้
- *
- * ปิด 2 งานแล้วตรงเวลา 100% ไม่ได้แปลว่าทำงานดีกว่าคนที่ปิด 20 งานแล้วตรง 90%
- */
-const MIN_SAMPLE = 5
-
 /** ปัดเป็นเที่ยงคืนของวันนั้น — เทียบวันครบกำหนดต้องเทียบเป็นวัน ไม่ใช่เป็นวินาที
  *  ไม่งั้นงานที่ครบกำหนด "วันนี้" จะกลายเป็นเลยกำหนดตั้งแต่บ่าย
  */
@@ -129,7 +123,6 @@ export function MemberPanel({ project, members, memberId, onSelectMember, onOpen
   const level = workloadLevel(stats.openPoints)
   const onTimePercent =
     stats.withDue === 0 ? null : Math.round((stats.onTime / stats.withDue) * 100)
-  const thin = stats.done.length < MIN_SAMPLE
 
   return (
     <>
@@ -198,7 +191,6 @@ export function MemberPanel({ project, members, memberId, onSelectMember, onOpen
           <dd className={stats.reworks > 0 ? "is-bad" : ""}>{stats.reworks} times</dd>
         </div>
       </dl>
-      
 
       {stats.talk.length > 0 && (
         <section className="md-block">
