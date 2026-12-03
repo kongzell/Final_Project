@@ -27,8 +27,10 @@ COMPLEXITIES = ["low", "medium", "high"]
 RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {
+        #: true = คำขอไม่มีความหมาย (พิมพ์มั่ว / ไม่ใช่งานซอฟต์แวร์) ให้ตอบกลับแทนการแต่งงานขึ้นมาเอง
+        "unclear": {"type": "boolean"},
         "summary": {"type": "string"},
-        "style": {"type": "string", "enum": ["vertical", "layered", "lifecycle"]},
+        "style":{"type": "string", "enum": ["vertical", "layered", "lifecycle"]},
         "styleReason": {"type": "string"},
         "subtasks": {
             "type": "array",
@@ -51,7 +53,7 @@ RESPONSE_SCHEMA = {
             },
         },
     },
-    "required": ["summary", "subtasks", "style"],
+    "required": ["unclear", "summary", "subtasks", "style"],
 }
 
 PROMPT = """You are a tech lead breaking work down for a software team.
@@ -59,6 +61,17 @@ PROMPT = """You are a tech lead breaking work down for a software team.
 The request: "{title}"
 {attachment_note}{context}
 Today is {today}.
+
+0. First decide whether this is something a software team could actually build or do.
+   Set unclear to true and return an empty subtasks list when the request is random
+   characters or a keyboard mash, a word or phrase with no clear meaning as work, or has
+   nothing to do with building or running software — e.g. "asdfgh", "aaaa", "hello",
+   "แมวกินข้าว" — or, when a document is attached, the document describes no work to be done.
+   Then summary is one sentence, in the same language as the request, saying it is unclear
+   and what to write instead, e.g. "Describe the feature or system to build, such as
+   'build a shopping cart'". Do not guess a meaning and invent work for it.
+   Short but meaningful requests ARE clear — "login page", "ระบบตะกร้าสินค้า", "add dark mode":
+   set unclear to false and break them down as below.
 
 Break it into subtasks that can actually be picked up and checked off:
 
@@ -80,7 +93,7 @@ Break it into subtasks that can actually be picked up and checked off:
 6. complexity: low = straightforward, medium = needs some design thinking,
    high = risky, unfamiliar, or touching many parts
 7. reason explains in one line why you rated the complexity that way
-8. Aim for about {count} subtasks, but adjust to fit the work (at least 3).
+8. Aim for about {count} subtasks, but adjust to fit the work (at least 3, unless unclear).
    Do not pad a small job; split a large one further. Order them the way they should be done.
 9. dependsOn lists the positions (0-based index in this list) of the subtasks that MUST be
    finished before this one can start. Only reference positions BEFORE this one.
@@ -336,6 +349,13 @@ async def breakdown(
     data ในคำขอเดียวกับ prompt ไม่ต้องดึงข้อความออกจาก PDF เอง โมเดลอ่านได้ทั้งตัวอักษร
     และหน้าที่สแกนเป็นรูป
     """
+    # ตัวเลขหรือสัญลักษณ์ล้วน ("12345", "!!!") ไม่มีทางเป็นคำขอได้ ตัดทิ้งก่อนเสียโควตา Gemini
+    # ตอนแนบไฟล์ไม่ต้องเช็ก เพราะ title เป็นแค่ชื่อเรื่อง เนื้องานอยู่ในไฟล์
+    if attachment is None and not any(ch.isalpha() for ch in title):
+        raise HTTPException(
+            422, "Describe what to build in words, e.g. \"build a shopping cart\""
+        )
+
     settings = get_settings()
 
     if settings.ai_mock and not settings.gemini_api_key:
@@ -373,7 +393,16 @@ async def breakdown(
         title=title,
         today=datetime.now(LOCAL_TZ).date().isoformat(),
         attachment_note=attachment_note,
-        context=f"Extra context from the user: {context}" if context.strip() else "",
+        # ช่อง context เป็น optional — พิมพ์มั่วก็ตัดทิ้ง ไม่ปฏิเสธทั้งคำขอ
+        # ไม่มีตัวอักษรเลย ("123", "...") ไม่ต้องส่ง ส่วนที่มีตัวอักษรให้ AI ตัดสินแล้วมองข้ามเอง
+        context=(
+            f"Extra context from the user: {context}\n"
+            "(If this extra context is meaningless — random characters, a keyboard mash, or "
+            "nothing to do with the work — ignore it completely. It never makes the request "
+            "unclear and never changes the subtasks.)"
+            if any(ch.isalpha() for ch in context)
+            else ""
+        ),
         categories=", ".join(CATEGORIES),
         count=count,
         slice_rule=slice_rule,
@@ -414,6 +443,17 @@ async def breakdown(
         data = json.loads(text)
     except (KeyError, IndexError, ValueError) as exc:
         raise HTTPException(502, f"Could not read the Gemini response: {exc}") from exc
+
+    # คำขอมั่ว: ให้ผู้ใช้รู้ว่าต้องพิมพ์ใหม่ แทนที่จะโชว์งานที่ AI แต่งขึ้นจากการเดา
+    # ลิสต์ว่างก็นับด้วย เพราะไม่มีอะไรให้เลือกเข้าบอร์ดอยู่ดี
+    unclear = data.pop("unclear", False) if isinstance(data, dict) else False
+    if unclear or not (isinstance(data, dict) and data.get("subtasks")):
+        # summary เป็นคำแนะนำให้พิมพ์ใหม่เฉพาะตอน unclear — ถ้าแค่ลิสต์ว่าง summary คือสรุปงาน ใช้ไม่ได้
+        hint = data.get("summary", "") if unclear else ""
+        raise HTTPException(
+            422,
+            hint or "The AI couldn't tell what to build from this — describe the feature or system",
+        )
 
     return BreakdownResult.model_validate({**data, "mock": False})
 
