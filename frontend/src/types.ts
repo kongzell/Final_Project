@@ -327,6 +327,17 @@ export function formatEstimate(hours: number): string {
   return `${Math.round(Math.max(0, hours) * 10) / 10} ชม.`
 }
 
+/** ตัด tag ที่ไม่มีตัวอักษรหรือตัวเลขเลย ("!!!", "@@@") และตัวซ้ำ — กฎเดียวกับ backend
+ *  C#, C++, Node.js ยังผ่าน เพราะมีตัวอักษรอยู่ */
+export function cleanTags(raw: string[]): string[] {
+  const seen = new Map<string, string>()
+  for (const part of raw) {
+    const tag = part.trim()
+    if (/[\p{L}\p{N}]/u.test(tag) && !seen.has(tag.toLowerCase())) seen.set(tag.toLowerCase(), tag)
+  }
+  return [...seen.values()]
+}
+
 /** งานที่ขึ้นเป็นการ์ดบนบอร์ดจริง — การ์ดหลักที่มีงานย่อยเป็นแค่หัวข้อกลุ่ม ไม่นับ
  *  ทุกที่ที่โชว์จำนวนงานใช้ตัวนี้ ตัวเลขบนหัวบอร์ด แผงขวา และภาพรวมจะได้ตรงกัน
  *  (การ์ดหลักเก็บชั่วโมงรวมของลูกไว้ด้วย ถ้านับมันซ้ำชั่วโมงรวมจะเป็นสองเท่า) */

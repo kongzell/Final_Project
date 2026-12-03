@@ -154,6 +154,7 @@ export function DocumentFileModal({
               autoFocus={!!editing}
               className="field-input"
               placeholder={titleHint}
+              maxLength={300}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void submit()}
@@ -177,7 +178,7 @@ export function DocumentFileModal({
             ) : (
               <label className="field">
                 <span className="field-label">Deadline (optional)</span>
-                <input className="field-input" type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
+                <input className="field-input" type="date" min="2000-01-01" max="2100-12-31" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
               </label>
             )}
           </div>
@@ -185,17 +186,17 @@ export function DocumentFileModal({
           <div className="field-grid">
             <label className="field">
               <span className="field-label">Doc number (optional)</span>
-              <input className="field-input" placeholder="01/1234" value={docNumber} onChange={(e) => setDocNumber(e.target.value)} />
+              <input className="field-input" placeholder="01/1234" maxLength={60} value={docNumber} onChange={(e) => setDocNumber(e.target.value)} />
             </label>
             {editing ? (
               <label className="field">
                 <span className="field-label">Deadline (optional)</span>
-                <input className="field-input" type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
+                <input className="field-input" type="date" min="2000-01-01" max="2100-12-31" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
               </label>
             ) : (
               <label className="field">
                 <span className="field-label">Agency (optional)</span>
-                <input className="field-input" placeholder="Who sent it" value={agency} onChange={(e) => setAgency(e.target.value)} />
+                <input className="field-input" placeholder="Who sent it" maxLength={160} value={agency} onChange={(e) => setAgency(e.target.value)} />
               </label>
             )}
           </div>
@@ -203,7 +204,7 @@ export function DocumentFileModal({
           {editing && (
             <label className="field">
               <span className="field-label">Agency (optional)</span>
-              <input className="field-input" placeholder="Who sent it" value={agency} onChange={(e) => setAgency(e.target.value)} />
+              <input className="field-input" placeholder="Who sent it" maxLength={160} value={agency} onChange={(e) => setAgency(e.target.value)} />
             </label>
           )}
 

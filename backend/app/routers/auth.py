@@ -1,3 +1,4 @@
+import re
 import secrets
 from urllib.parse import urlencode
 
@@ -15,7 +16,16 @@ from app.passwords import hash_password, verify_password
 from app.routers.github import IMPORT_COLORS, auto_join_projects
 from app.schemas import AuthStatus, LoginIn, MemberUpdate, MeOut, RegisterIn
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+#: ชื่อ@โดเมน.นามสกุล ไม่มีช่องว่าง — แค่มี "@" อย่างเดิม "a@" กับ "@@@" ก็ผ่าน
+#: ไม่ได้ตรวจตามมาตรฐานเต็ม (ยาวมากและยังส่งไม่ถึงอยู่ดี) แค่กันพิมพ์ผิดที่เห็นชัด
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def looks_like_email(value: str) -> bool:
+    return bool(_EMAIL.match(value))
+
+
+router =APIRouter(prefix="/api/auth", tags=["auth"])
 
 AUTHORIZE = "https://github.com/login/oauth/authorize"
 TOKEN = "https://github.com/login/oauth/access_token"
@@ -67,7 +77,7 @@ async def register(
         raise HTTPException(409, "That username is already taken")
 
     email = (payload.email or "").strip() or None
-    if email and "@" not in email:
+    if email and not looks_like_email(email):
         raise HTTPException(400, "That does not look like an email address")
 
     # สีสุ่มจากชุดเดียวกับตอนดึงคนจาก GitHub — ไม่มีรูปโปรไฟล์ avatar จะโชว์ตัวย่อชื่อบนสีนี้
@@ -195,7 +205,7 @@ async def update_me(
     if payload.email is not None:
         # ว่าง = เลิกรับแจ้งเตือน เก็บเป็น NULL ไม่ใช่สตริงว่าง
         cleaned = payload.email.strip()
-        if cleaned and "@" not in cleaned:
+        if cleaned and not looks_like_email(cleaned):
             raise HTTPException(400, "That does not look like an email address")
         member.email = cleaned or None
     await session.commit()

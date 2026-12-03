@@ -43,6 +43,8 @@ from app.models import (
     case_members,
 )
 from app.schemas import (
+    DUE_YEAR_MAX,
+    DUE_YEAR_MIN,
     BreakdownResult,
     CaseCreate,
     CaseDirectoryEntry,
@@ -76,6 +78,36 @@ ALLOWED_TYPES = {
 }
 
 CATEGORIES = {"tor", "contract", "amendment", "minutes", "acceptance", "other"}
+
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # .doc / .xls รุ่นเก่า
+_ZIP = b"PK\x03\x04"  # .docx / .xlsx เป็นไฟล์ zip ข้างใน
+
+#: ไบต์ขึ้นต้นของไฟล์แต่ละชนิด — ชนิดที่เบราว์เซอร์บอกมาเดาจากนามสกุลอย่างเดียว
+#: เปลี่ยนชื่อ .exe เป็น .pdf ก็ผ่านได้ จึงต้องดูเนื้อไฟล์จริงด้วย
+_SIGNATURES: dict[str, tuple[bytes, ...]] = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "application/msword": (_OLE, b"{\\rtf"),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (_ZIP,),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": (_ZIP,),
+}
+
+
+def _is_text(data: bytes) -> bool:
+    """ไฟล์ข้อความไม่มีไบต์ศูนย์ — ไฟล์โปรแกรมหรือรูปมีแทบทุกไฟล์"""
+    return b"\x00" not in data[:8192]
+
+
+def _content_matches(content_type: str, data: bytes) -> bool:
+    if content_type == "application/pdf":
+        # สเปก PDF ยอมให้มีขยะนำหน้าได้ไม่เกิน 1024 ไบต์ก่อน %PDF-
+        return b"%PDF-" in data[:1024]
+    if content_type == "text/plain":
+        return _is_text(data)
+    if content_type == "application/vnd.ms-excel":
+        # Windows ส่ง .csv มาเป็นชนิดนี้ถ้าเครื่องมี Excel — ยอมรับทั้ง .xls จริงและ CSV
+        return data.startswith(_OLE) or _is_text(data)
+    return data.startswith(_SIGNATURES.get(content_type, (b"",)))
 
 
 async def _get_case(session: AsyncSession, case_id: str, me: Member) -> Case:
@@ -113,6 +145,10 @@ async def read_upload(upload: UploadFile) -> tuple[bytes, str, str]:
         raise HTTPException(413, "File is larger than 5 MB")
     if not data:
         raise HTTPException(400, "The file is empty")
+    if not _content_matches(content_type, data):
+        raise HTTPException(
+            415, "The file's contents do not match its type — was it renamed from another format?"
+        )
     return data, content_type, upload.filename or "document"
 
 
@@ -127,9 +163,13 @@ def _parse_date(value: str | None) -> date | None:
     if not value:
         return None
     try:
-        return date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except ValueError:
         raise HTTPException(422, "deadline must be YYYY-MM-DD") from None
+    # ช่วงเดียวกับกำหนดส่งของงาน — ปี 9999 ไม่มีเอกสารไหนตั้งใจใส่
+    if not DUE_YEAR_MIN <= parsed.year <= DUE_YEAR_MAX:
+        raise HTTPException(422, f"Deadline must be between {DUE_YEAR_MIN} and {DUE_YEAR_MAX}")
+    return parsed
 
 
 async def _readable_file(session: AsyncSession, case_id: str, file_id: str, me: Member) -> CaseFile:
@@ -167,6 +207,18 @@ async def _saved(session: AsyncSession, case_id: str) -> CaseOut:
 def _clean(value: str | None) -> str | None:
     """ช่องข้อความที่ไม่บังคับ — ตัดช่องว่างหัวท้าย พิมพ์มาแต่ช่องว่างถือว่าไม่ได้ใส่"""
     return (value or "").strip() or None
+
+
+def _limited(value: str | None, max_len: int, label: str) -> str | None:
+    """เหมือน _clean แต่จำกัดความยาวเท่าคอลัมน์ในฐานข้อมูล
+
+    ฟิลด์ form ไม่ผ่าน schema ของ Pydantic — ถ้าไม่เช็กตรงนี้ ข้อความยาวเกินจะไปพังที่
+    ฐานข้อมูลเป็น 500 แทนที่จะได้ข้อความบอกผู้ใช้ (ตอนแก้ไขเอกสารเช็กใน CaseFileUpdate แล้ว)
+    """
+    cleaned = _clean(value)
+    if cleaned is not None and len(cleaned) > max_len:
+        raise HTTPException(422, f"{label} must be at most {max_len} characters")
+    return cleaned
 
 
 def _file_in(case: Case, file_id: str) -> CaseFile:
@@ -330,9 +382,9 @@ async def add_file(
         content_type=content_type,
         size=len(data),
         category=cat,
-        title=_clean(title) or filename.rsplit(".", 1)[0],
-        doc_number=_clean(doc_number),
-        agency=_clean(agency),
+        title=_limited(title, 300, "Subject") or filename.rsplit(".", 1)[0],
+        doc_number=_limited(doc_number, 60, "Doc number"),
+        agency=_limited(agency, 160, "Agency"),
         deadline=_parse_date(deadline),
         data=data,
         uploaded_by=me.id,

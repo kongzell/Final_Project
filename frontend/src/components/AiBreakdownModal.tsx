@@ -2,7 +2,9 @@ import { useState } from "react"
 import { useEscape } from "../hooks"
 import type { BreakdownResult, SubtaskSuggestion } from "../api"
 import { breakdownFile, breakdownTask } from "../api"
-import { CATEGORIES, categoryColor, COMPLEXITIES, formatDayMonth, formatEstimate } from "../types"
+import {
+  CATEGORIES, categoryColor, cleanTags, COMPLEXITIES, formatDayMonth, formatEstimate,
+} from "../types"
 import {
   IconCalendar, IconCheck, IconChevronDown, IconClose, IconFile, IconPencil, IconPlus,
   IconSparkle,
@@ -112,6 +114,8 @@ export function AiBreakdownModal({ projectName, source, onClose, onAdd }: Props)
       }))
   })()
   const totalHours = chosen.reduce((sum, s) => sum + s.estimateHours, 0)
+  // แก้ชื่องานจนเหลือแต่ช่องว่าง แล้วกดเพิ่ม จะได้การ์ดไม่มีชื่อบนบอร์ด — กันไว้ตรงนี้ก่อนส่ง
+  const unnamed = chosen.some((s) => !s.title.trim())
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -297,16 +301,21 @@ export function AiBreakdownModal({ projectName, source, onClose, onAdd }: Props)
 
         <footer className="modal-foot">
           {result && (
-            <span className="ai-total">
-              {chosen.length} selected · {totalHours.toFixed(1)} h total
+            <span className={unnamed ? "ai-total is-error" : "ai-total"}>
+              {unnamed
+                ? "Every selected task needs a name"
+                : <>{chosen.length} selected · {totalHours.toFixed(1)} h total</>}
             </span>
           )}
           <button type="button" className="btn" onClick={onClose}>Close</button>
           <button
             type="button"
             className="btn btn-primary"
-            disabled={chosen.length === 0}
-            onClick={() => { onAdd(title.trim(), chosen); onClose() }}
+            disabled={chosen.length === 0 || unnamed}
+            onClick={() => {
+              onAdd(title.trim(), chosen.map((s) => ({ ...s, title: s.title.trim() })))
+              onClose()
+            }}
           >
             <IconPlus size={14} /> Add to project
           </button>
@@ -393,7 +402,7 @@ function SubtaskForm({
         // แยกด้วยจุลภาคเท่านั้น — tag ที่ AI ให้มาหลายตัวมีเว้นวรรค เช่น "REST API", "Tailwind CSS"
         onChange={(e) => {
           setTagText(e.target.value)
-          onChange({ tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) })
+          onChange({ tags: cleanTags(e.target.value.split(",")) })
         }}
       />
 

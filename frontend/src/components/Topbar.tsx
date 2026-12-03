@@ -11,6 +11,9 @@ import {
 } from "./Icons"
 import "./Topbar.css"
 
+/** ชื่อ@โดเมน.นามสกุล ไม่มีช่องว่าง — แบบเดียวกับ backend (routers/auth.py) */
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+
 type Props = {
   /** อยู่หน้า Documents — breadcrumb เปลี่ยน และซ่อนของที่เป็นของโปรเจค */
   documents?: boolean
@@ -284,8 +287,23 @@ function AuthChip({
   // เก็บค่าที่พิมพ์ไว้เอง ไม่ผูกกับ prop ตลอดเวลา
   // ไม่งั้นพิมพ์ไปครึ่งทางแล้วมีอะไรมา re-render ค่าจะเด้งกลับ
   const [emailDraft, setEmailDraft] = useState<string | null>(null)
+  const [emailError, setEmailError] = useState<string | null>(null)
 
   if (auth === null) return null
+
+  /** ตรวจก่อนส่ง — ของเดิมส่งไปเลยแล้วปิดเมนู พอ backend ปฏิเสธ ผู้ใช้ไม่เห็นอะไรเลย
+   *  กด Enter โดยยังไม่ได้พิมพ์ ใช้ค่าเดิมเหมือนปุ่ม Save ไม่ใช่ลบอีเมลทิ้ง */
+  const saveEmail = (close: () => void) => {
+    const value = (emailDraft ?? auth.member?.email ?? "").trim()
+    if (value && !EMAIL_PATTERN.test(value)) {
+      setEmailError("That does not look like an email address, e.g. you@example.com")
+      return
+    }
+    onChangeEmail(value)
+    setEmailDraft(null)
+    setEmailError(null)
+    close()
+  }
 
   if (auth.member) {
     return (
@@ -326,28 +344,18 @@ function AuthChip({
                 className="tb-mail-input"
                 placeholder="you@example.com"
                 value={emailDraft ?? auth.member?.email ?? ""}
-                onChange={(e) => setEmailDraft(e.target.value)}
+                aria-invalid={emailError !== null}
+                onChange={(e) => { setEmailDraft(e.target.value); setEmailError(null) }}
                 onKeyDown={(e) => {
-                  if (e.key !== "Enter") return
-                  onChangeEmail((emailDraft ?? "").trim())
-                  setEmailDraft(null)
-                  close()
+                  if (e.key === "Enter") saveEmail(close)
                 }}
               />
-              <button
-                type="button"
-                className="tb-mail-save"
-                onClick={() => {
-                  onChangeEmail((emailDraft ?? auth.member?.email ?? "").trim())
-                  setEmailDraft(null)
-                  close()
-                }}
-              >
+              <button type="button" className="tb-mail-save" onClick={() => saveEmail(close)}>
                 Save
               </button>
             </div>
-            <p className="tb-mail-hint">
-              Leave it empty to stop receiving mail
+            <p className={emailError ? "tb-mail-hint is-error" : "tb-mail-hint"}>
+              {emailError ?? "Leave it empty to stop receiving mail"}
             </p>
 
             <MenuItem onClick={() => { onLogout(); close() }}>Sign out</MenuItem>

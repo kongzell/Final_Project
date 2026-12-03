@@ -30,6 +30,32 @@ def _check_due(value: date | None) -> date | None:
     return value
 
 
+def _title_not_blank(value: str | None) -> str | None:
+    """min_length นับช่องว่างด้วย "   " จึงผ่าน แล้วกลายเป็นการ์ดไม่มีชื่อ — ตัดก่อนแล้วค่อยเช็ก"""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("title must not be blank")
+    return value
+
+
+def _clean_tags(value: list[str] | None) -> list[str] | None:
+    """ตัด tag ที่ไม่มีตัวอักษรหรือตัวเลขเลย ("!!!", "@@@") และตัวซ้ำ
+
+    tag อย่าง C#, C++, Node.js ยังผ่าน เพราะมีตัวอักษรอยู่ ส่วนคำที่สะกดได้แต่ไม่มีความหมาย
+    เช่น "asdf" ระบบตัดสินแทนผู้ใช้ไม่ได้ จึงปล่อยไว้
+    """
+    if value is None:
+        return None
+    seen: dict[str, str] = {}
+    for tag in value:
+        tag = tag.strip()
+        if any(ch.isalnum() for ch in tag) and tag.lower() not in seen:
+            seen[tag.lower()] = tag
+    return list(seen.values())
+
+
 # ---------- members ----------
 
 class MemberUpdate(ApiModel):
@@ -80,6 +106,7 @@ class LoginIn(ApiModel):
 
 class TaskCreate(ApiModel):
     title: str = Field(min_length=1)
+    _title_ok = field_validator("title")(_title_not_blank)
     description: str | None = None
     parent_id: str | None = None
     status: StatusId = "todo"
@@ -88,6 +115,7 @@ class TaskCreate(ApiModel):
     _due_in_range = field_validator("due_date")(_check_due)
     category: str | None = None
     tags: list[str] = Field(default_factory=list)
+    _tags_ok = field_validator("tags")(_clean_tags)
     #: ชั่วโมงทำงานที่ประเมินไว้ — ติดลบไม่มีความหมาย เพดานกันพิมพ์เลขเกินมาเป็นหลักล้าน
     estimate_hours: float | None = Field(default=None, ge=0, le=10_000)
     complexity: Complexity | None = None
@@ -101,6 +129,7 @@ class TaskUpdate(ApiModel):
     """ทุกฟิลด์ไม่บังคับ — ส่งมาเฉพาะอันที่จะแก้"""
 
     title: str | None = Field(default=None, min_length=1)
+    _title_ok = field_validator("title")(_title_not_blank)
     description: str | None = None
     status: StatusId | None = None
     priority: PriorityId | None = None
@@ -109,6 +138,7 @@ class TaskUpdate(ApiModel):
     position: float | None = None
     category: str | None = None
     tags: list[str] | None = None
+    _tags_ok = field_validator("tags")(_clean_tags)
     #: ชั่วโมงทำงานที่ประเมินไว้ — ติดลบไม่มีความหมาย เพดานกันพิมพ์เลขเกินมาเป็นหลักล้าน
     estimate_hours: float | None = Field(default=None, ge=0, le=10_000)
     complexity: Complexity | None = None
@@ -371,6 +401,7 @@ class CaseFileUpdate(ApiModel):
     doc_number: str | None = Field(default=None, max_length=60)
     agency: str | None = Field(default=None, max_length=160)
     deadline: date | None = None
+    _deadline_in_range = field_validator("deadline")(_check_due)
     project_id: str | None = None
 
 

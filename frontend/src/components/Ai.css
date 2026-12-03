@@ -112,6 +112,7 @@
 .ai-reason { margin: 0; font-size: 13.5px; color: var(--text-faint); line-height: 1.5; }
 
 .ai-total { margin-right: auto; font-size: 14.5px; color: var(--text-dim); }
+.ai-total.is-error { color: var(--danger); }
 
 /* หัวข้อที่กดกางรายละเอียดได้ — ต้องดูเหมือนหัวข้อเดิมทุกอย่าง ยกเว้นลูกศร */
 .ai-title.is-toggle {

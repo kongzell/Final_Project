@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import type { Filters } from "../App"
 import type { Complexity, Member, PriorityId, Project, StatusId, Task } from "../types"
-import { CATEGORIES, categoryColor, COMPLEXITIES, STATUSES, taskKey } from "../types"
+import { CATEGORIES, categoryColor, cleanTags, COMPLEXITIES, STATUSES, taskKey } from "../types"
 import type { Blocker } from "./TaskCard"
 import { TaskCard } from "./TaskCard"
 import { IconChevronDown, IconChevronRight, IconDots, IconPlus } from "./Icons"
@@ -275,7 +275,7 @@ function NewTask({ onSubmit }: { onSubmit: (draft: TaskDraft) => void }) {
       title: t,
       category,
       // คั่นด้วยจุลภาคหรือช่องว่างก็ได้ ไม่ต้องจำว่าต้องใช้อันไหน
-      tags: tagText.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
+      tags: cleanTags(tagText.split(/[,\s]+/)),
       estimateHours: hours.trim() && Number.isFinite(h) && h > 0 ? Math.min(h, 10_000) : null,
       complexity,
     })
