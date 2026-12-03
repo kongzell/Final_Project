@@ -5,6 +5,7 @@
 ไม่ต้องมานั่งแกะ markdown code fence
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -306,6 +307,43 @@ MOCK = BreakdownResult(
 )
 
 
+#: จำนวนครั้งที่ลองส่งซ้ำเมื่อ Gemini ปฏิเสธเพราะประเทศ (รวมครั้งแรก)
+LOCATION_ATTEMPTS = 4
+#: 503 = ฝั่ง Google แน่นชั่วคราว ลองซ้ำอีกครั้งเดียวพอ เผื่อเวลาให้ทันก่อน proxy ตัด
+OVERLOAD_ATTEMPTS = 2
+OVERLOAD_WAIT_SECONDS = 2.0
+
+
+def _location_blocked(status: int, body: str) -> bool:
+    """Gemini ตัดสินประเทศจาก IP ขาออกของเซิร์ฟเวอร์ — Render มีหลาย IP บางตัวโดนปฏิเสธ"""
+    return status == 400 and "location is not supported" in body.lower()
+
+
+async def _post_gemini(url: str, payload: dict, api_key: str, timeout: float) -> httpx.Response:
+    """ส่งคำขอไป Gemini แล้วลองใหม่เฉพาะกรณีที่ลองซ้ำแล้วมีโอกาสผ่าน
+
+    - 400 location: ปฏิเสธทันทีไม่กินโควตา ลองใหม่ได้เลย และต้องเปิด client ใหม่ทุกรอบ
+      เพราะ connection เดิมออกจาก IP เดิม — ได้ connection ใหม่ถึงมีโอกาสได้ IP ที่ผ่าน
+    - 503: Google แน่นชั่วคราว รอสั้น ๆ แล้วลองอีกครั้ง
+    - 429 (โควตาหมด) และอย่างอื่นไม่ลองซ้ำ เพราะซ้ำกี่รอบก็ได้ผลเดิม
+    """
+    location_tries = overload_tries = 0
+    while True:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            res = await client.post(url, json=payload, headers={"x-goog-api-key": api_key})
+        if _location_blocked(res.status_code, res.text):
+            location_tries += 1
+            if location_tries < LOCATION_ATTEMPTS:
+                log.info("Gemini ปฏิเสธเรื่องประเทศ ลองใหม่ครั้งที่ %s", location_tries + 1)
+                continue
+        elif res.status_code == 503:
+            overload_tries += 1
+            if overload_tries < OVERLOAD_ATTEMPTS:
+                await asyncio.sleep(OVERLOAD_WAIT_SECONDS)
+                continue
+        return res
+
+
 def _explain(status: int, body: str) -> str:
     """แปลง error ของ Gemini เป็นข้อความที่คนอ่านรู้เรื่อง
 
@@ -318,6 +356,11 @@ def _explain(status: int, body: str) -> str:
         return "ตอนนี้ Gemini มีคนใช้เยอะ ลองกดใหม่อีกครั้งใน 1-2 นาที"
     if status in (401, 403):
         return "GEMINI_API_KEY ใช้ไม่ได้หรือหมดอายุ — ขอ key ใหม่ที่ https://aistudio.google.com/apikey"
+    if _location_blocked(status, body):
+        return (
+            "Gemini ไม่รับคำขอจากที่ตั้งของเซิร์ฟเวอร์ (ลองซ้ำให้แล้วหลายครั้ง) "
+            "— กดใหม่อีกครั้ง หรือใช้จากเครื่องที่รันในไทย"
+        )
     if status == 400:
         return f"Gemini ไม่รับคำขอนี้ (400) — {_first_message(body)}"
     return f"Gemini ตอบกลับ {status} — {_first_message(body)}"
@@ -424,10 +467,7 @@ async def breakdown(
     url = ENDPOINT.format(model=settings.gemini_model)
     try:
         # โมเดลรุ่นใหม่ใช้เวลาคิดนานกว่าเดิม เผื่อเวลาไว้เยอะหน่อย
-        async with httpx.AsyncClient(timeout=180) as client:
-            res = await client.post(
-                url, json=payload, headers={"x-goog-api-key": settings.gemini_api_key}
-            )
+        res = await _post_gemini(url, payload, settings.gemini_api_key, timeout=180)
     except httpx.HTTPError as exc:
         # ข้อความของ timeout เป็นสตริงว่าง ต้องเอาชื่อคลาสมาบอกด้วยถึงจะรู้เรื่อง
         raise HTTPException(502, f"Could not reach Gemini ({type(exc).__name__}): {exc}") from exc
@@ -523,12 +563,12 @@ async def match_commit(message: str, tasks: list[dict]) -> dict | None:
     }
 
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
-            res = await client.post(
-                ENDPOINT.format(model=settings.gemini_model),
-                json=payload,
-                headers={"x-goog-api-key": settings.gemini_api_key},
-            )
+        res = await _post_gemini(
+            ENDPOINT.format(model=settings.gemini_model),
+            payload,
+            settings.gemini_api_key,
+            timeout=120,
+        )
         if res.status_code != 200:
             # ทำงานอยู่เบื้องหลัง ไม่มีใครเห็น error — ไม่ log ไว้จะไม่รู้เลยว่าเงียบเพราะอะไร
             log.warning("Gemini ตอบ %s (match_commit): %s", res.status_code, res.text[:200])
