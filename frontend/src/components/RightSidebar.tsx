@@ -522,7 +522,9 @@ function GithubActivity({
               {r.suggest && (
                 <div className={`rs-guess is-${r.suggest.confidence}`}>
                   <span className="rs-guess-head">
-                    AI thinks this is <strong>{r.suggest.key}</strong> {r.suggest.title}
+                    {/* ข้อเสนอจากกฎสำรอง (ตอนเรียก AI ไม่ได้) ไม่ควรขึ้นว่า AI คิด */}
+                    {r.suggest.reason?.startsWith("Keyword match") ? "Looks like" : "AI thinks this is"}{" "}
+                    <strong>{r.suggest.key}</strong> {r.suggest.title}
                   </span>
                   {r.suggest.reason && <span className="rs-guess-why">{r.suggest.reason}</span>}
                   {canManage && (

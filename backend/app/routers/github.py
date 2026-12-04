@@ -6,6 +6,7 @@
 
 import hashlib
 import hmac
+import logging
 import re
 
 import httpx
@@ -13,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import ai, notify
+from app import ai, commit_rules, notify
 from app.attachments import archive_attachments
 from app.auth import require_member
 from app.config import get_settings
@@ -37,6 +38,7 @@ from app.schemas import (
 from app.serialize import task_out
 
 router = APIRouter(prefix="/api/github", tags=["github"])
+log = logging.getLogger("github")
 
 #: รหัสงานในข้อความ commit เช่น "แก้ UI หน้าล็อกอิน KST-001"
 #: ส่วนหน้าคือ task_prefix ของโปรเจค ส่วนหลังคือเลขงาน ใส่ # นำหน้าหรือไม่ก็ได้
@@ -173,11 +175,23 @@ async def _suggest_matches(repo: str | None, event_ids: list[str]) -> None:
             {"number": n, "title": t.title, "category": t.category} for n, t in by_number.items()
         ]
 
+        # AI ไม่ตอบครั้งเดียวก็ข้าม AI ไปทั้ง push นี้ — commit ถัดไปก็จะโดนแบบเดียวกัน
+        # (บล็อกประเทศ / โควตาหมด) ไม่ต้องรอ Gemini ปฏิเสธซ้ำทีละ commit
+        ai_ok = True
         for event_id in event_ids:
             event = await session.get(WebhookEvent, event_id)
             if event is None:
                 continue
-            guess = await ai.match_commit(event.summary, candidates)
+            guess = None
+            if ai_ok:
+                try:
+                    guess = await ai.match_commit(event.summary, candidates)
+                except ai.AiUnavailable as exc:
+                    log.info("AI จับคู่ commit ไม่ได้ (%s) ใช้กฎแทน", exc)
+                    ai_ok = False
+            # AI ตอบแล้วว่าไม่ตรงกับงานไหน ให้เชื่อ AI — กฎใช้เฉพาะตอนที่ AI ไม่ได้ตอบ
+            if not ai_ok:
+                guess = commit_rules.match(event.summary, candidates)
             if guess is None:
                 continue
             task = by_number.get(guess["number"])

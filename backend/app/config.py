@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     #: ขอได้ที่ https://aistudio.google.com/apikey แล้วใส่ใน .env
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.6-flash"
+    #: เปลี่ยนเมื่อต้องส่งผ่านตัวกลาง เช่น Cloudflare AI Gateway ตอนที่ Google ไม่รับ IP
+    #: ของเซิร์ฟเวอร์ ("User location is not supported") — ต้องลงท้ายด้วย path เวอร์ชัน
+    #: ของ API แบบเดียวกับค่าเริ่มต้น เช่น .../google-ai-studio/v1beta
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    #: token ของ Cloudflare AI Gateway (ส่งใน header cf-aig-authorization)
+    #: gateway ที่สร้างใหม่บังคับใช้ token — เว้นว่างเมื่อไม่ได้ผ่าน gateway
+    ai_gateway_token: str = ""
     #: เปิดไว้เพื่อลอง UI โดยไม่ต้องมี API key — จะคืนข้อมูลตัวอย่างที่ติดป้ายว่า mock
     ai_mock: bool = False
 

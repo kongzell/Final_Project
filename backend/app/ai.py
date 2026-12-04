@@ -19,7 +19,10 @@ from app.schemas import BreakdownResult, SubtaskSuggestion
 
 log = logging.getLogger("ai")
 
-ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+def _endpoint() -> str:
+    """URL ของ generateContent — ตรงไป Google หรือผ่าน gateway ตาม GEMINI_BASE_URL"""
+    settings = get_settings()
+    return f"{settings.gemini_base_url.rstrip('/')}/models/{settings.gemini_model}:generateContent"
 
 CATEGORIES = ["Frontend", "Backend", "Database", "Design", "DevOps", "Testing", "Other"]
 COMPLEXITIES = ["low", "medium", "high"]
@@ -327,10 +330,15 @@ async def _post_gemini(url: str, payload: dict, api_key: str, timeout: float) ->
     - 503: Google แน่นชั่วคราว รอสั้น ๆ แล้วลองอีกครั้ง
     - 429 (โควตาหมด) และอย่างอื่นไม่ลองซ้ำ เพราะซ้ำกี่รอบก็ได้ผลเดิม
     """
+    headers = {"x-goog-api-key": api_key}
+    gateway_token = get_settings().ai_gateway_token
+    if gateway_token:
+        # Cloudflare AI Gateway ส่ง x-goog-api-key ต่อให้ Google เอง ส่วน token นี้ไว้ผ่านด่าน gateway
+        headers["cf-aig-authorization"] = f"Bearer {gateway_token}"
     location_tries = overload_tries = 0
     while True:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            res = await client.post(url, json=payload, headers={"x-goog-api-key": api_key})
+            res = await client.post(url, json=payload, headers=headers)
         if _location_blocked(res.status_code, res.text):
             location_tries += 1
             if location_tries < LOCATION_ATTEMPTS:
@@ -354,6 +362,9 @@ def _explain(status: int, body: str) -> str:
         return "โควตา Gemini หมดแล้ว"
     if status == 503:
         return "ตอนนี้ Gemini มีคนใช้เยอะ ลองกดใหม่อีกครั้งใน 1-2 นาที"
+    if status == 401 and get_settings().ai_gateway_token:
+        # Google ตอบ key เสียเป็น 400/403 — 401 ตอนผ่าน gateway คือ Cloudflare ไม่รับ token
+        return "Cloudflare AI Gateway ไม่รับ token — ตรวจค่า AI_GATEWAY_TOKEN"
     if status in (401, 403):
         return "GEMINI_API_KEY ใช้ไม่ได้หรือหมดอายุ — ขอ key ใหม่ที่ https://aistudio.google.com/apikey"
     if _location_blocked(status, body):
@@ -464,7 +475,7 @@ async def breakdown(
         },
     }
 
-    url = ENDPOINT.format(model=settings.gemini_model)
+    url = _endpoint()
     try:
         # โมเดลรุ่นใหม่ใช้เวลาคิดนานกว่าเดิม เผื่อเวลาไว้เยอะหน่อย
         res = await _post_gemini(url, payload, settings.gemini_api_key, timeout=180)
@@ -537,17 +548,27 @@ Say which task this commit most likely refers to:
    Answer in English."""
 
 
+class AiUnavailable(Exception):
+    """เรียก Gemini ไม่ได้ (ไม่มี key, โดนบล็อกประเทศ, โควตาหมด, คำตอบอ่านไม่ได้)
+
+    แยกจากกรณี AI ตอบว่า "ไม่ตรงกับงานไหน" ซึ่งคืน None — ผู้เรียกจะได้รู้ว่า
+    ควรใช้กฎแทน (AI ไม่ได้ตอบ) หรือควรเชื่อ AI ว่าไม่มีข้อเสนอ (AI ตอบแล้ว)
+    """
+
+
 async def match_commit(message: str, tasks: list[dict]) -> dict | None:
-    """เดาว่า commit ตรงกับงานใบไหน — คืน None เมื่อไม่มั่นใจหรือเรียกไม่สำเร็จ
+    """เดาว่า commit ตรงกับงานใบไหน — คืน None เมื่อ AI ตอบว่าไม่ตรงกับงานไหน
 
     tasks: [{"number": 3, "title": "...", "category": "Backend"}, ...]
 
-    ตั้งใจไม่ให้ error ออกไปข้างนอก เพราะฟังก์ชันนี้ถูกเรียกหลังตอบ webhook ไปแล้ว
-    ถ้า Gemini ล่มก็แค่ไม่มีข้อเสนอ ไม่ควรทำให้อะไรพัง
+    โยน AiUnavailable เมื่อถาม AI ไม่สำเร็จ ให้ผู้เรียกสลับไปใช้ commit_rules แทน
+    error อื่นไม่ออกไปข้างนอก เพราะฟังก์ชันนี้ถูกเรียกหลังตอบ webhook ไปแล้ว
     """
-    settings = get_settings()
-    if not settings.gemini_api_key or not tasks:
+    if not tasks:
         return None
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        raise AiUnavailable("GEMINI_API_KEY is not set")
 
     listing = "\n".join(
         f"- number {t['number']}: {t['title']}"
@@ -564,7 +585,7 @@ async def match_commit(message: str, tasks: list[dict]) -> dict | None:
 
     try:
         res = await _post_gemini(
-            ENDPOINT.format(model=settings.gemini_model),
+            _endpoint(),
             payload,
             settings.gemini_api_key,
             timeout=120,
@@ -572,10 +593,10 @@ async def match_commit(message: str, tasks: list[dict]) -> dict | None:
         if res.status_code != 200:
             # ทำงานอยู่เบื้องหลัง ไม่มีใครเห็น error — ไม่ log ไว้จะไม่รู้เลยว่าเงียบเพราะอะไร
             log.warning("Gemini ตอบ %s (match_commit): %s", res.status_code, res.text[:200])
-            return None
+            raise AiUnavailable(f"Gemini answered {res.status_code}")
         data = json.loads(res.json()["candidates"][0]["content"]["parts"][0]["text"])
-    except (httpx.HTTPError, KeyError, IndexError, ValueError):
-        return None
+    except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+        raise AiUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
     number = data.get("number") or 0
     if number <= 0 or not any(t["number"] == number for t in tasks):

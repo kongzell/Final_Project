@@ -30,6 +30,13 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.6-flash
+      # ส่ง Gemini ผ่าน Cloudflare AI Gateway เมื่อ Google ไม่รับ IP ของ Render
+      # (User location is not supported) — ไม่ตั้งก็ส่งตรงไป Google ตามปกติ
+      # รูปแบบ: https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway>/google-ai-studio/v1beta
+      - key: GEMINI_BASE_URL
+        sync: false
+      - key: AI_GATEWAY_TOKEN
+        sync: false
 
       # Render สุ่มให้เอง ไม่ต้องคิดเองและไม่มีใครเห็นค่า
       - key: SESSION_SECRET
