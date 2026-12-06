@@ -15,12 +15,14 @@
   cursor: pointer;
 }
 
+/* วาดที่ body แล้ววางแบบ fixed — ตำแหน่ง top/left มาจาก Menu.tsx */
 .menu-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  z-index: 50;
+  position: fixed;
+  z-index: 1000;
   min-width: 215px;
   max-width: 280px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 6px;
   background: var(--bg-pop);
   border: 1px solid var(--border);
@@ -30,9 +32,6 @@
   flex-direction: column;
   gap: 2px;
 }
-
-.menu-left { left: 0; }
-.menu-right { right: 0; }
 
 .menu-label {
   padding: 6px 10px 4px;

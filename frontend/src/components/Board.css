@@ -373,7 +373,8 @@
 }
 
 .card:hover .card-tools,
-.card-tools:focus-within { opacity: 1; }
+.card-tools:focus-within,
+.card-tools:has(.menu-wrap.is-open) { opacity: 1; }
 
 .card-tools .menu-trigger {
   width: 24px;
