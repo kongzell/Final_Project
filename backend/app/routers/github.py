@@ -119,6 +119,23 @@ async def _advance_referenced_tasks(
     return moved
 
 
+async def _keys_linked_to_pr(session: AsyncSession, repo: str | None, pr_url: str) -> list[str]:
+    """รหัสงานของการ์ดที่เคยผูกกับ PR นี้ไว้แล้ว (เก็บลิงก์ไว้ใน review_url)
+
+    ใช้ตอน PR ไม่ได้เขียนรหัสงานในชื่อหรือรายละเอียด เช่น การ์ดที่ย้ายมาเพราะกดยืนยันข้อเสนอ AI
+    ถ้าไม่ดูลิงก์ ปิด PR / merge / Request changes ครั้งต่อมาจะไม่ทำให้การ์ดขยับเลย
+    """
+    if not repo:
+        return []
+    projects = {p.id: p for p in await _projects_for_repo(session, repo)}
+    if not projects:
+        return []
+    linked = await session.scalars(
+        select(Task).where(Task.project_id.in_(projects), Task.review_url == pr_url)
+    )
+    return [projects[t.project_id].task_key(t) for t in linked]
+
+
 def _code_location(event: str, payload: dict) -> tuple[str | None, str | None]:
     """ที่อยู่ของโค้ดที่แก้ — (ชื่อ branch, ลิงก์ PR)
 
@@ -586,6 +603,11 @@ async def apply_suggestion(
     if task.status != "complete":
         apply_status_change(task, "review")
 
+    # ยืนยันจากแถวของ PR — จำลิงก์ PR ไว้ที่การ์ด ปิด / merge / Request changes ครั้งต่อมาจะได้ตามมาถูกใบ
+    # (แถว review ใช้ไม่ได้ เพราะลิงก์ของแถวนั้นชี้ไปที่ตัว review ไม่ใช่หน้า PR)
+    if event.event == "pull_request" and event.url:
+        task.review_url = event.url
+
     event.suggested_task_id = None
     event.suggest_confidence = None
     event.suggest_reason = None
@@ -633,6 +655,16 @@ async def webhook(
     refs = [ref for *_, ref in rows if ref]
     status = _target_status(x_github_event, payload)
     branch, review_url = _code_location(x_github_event, payload)
+
+    # PR ไม่ได้เขียนรหัสงาน แต่มีการ์ดผูกลิงก์ PR นี้ไว้แล้ว — ถือว่าอ้างถึงการ์ดนั้น
+    # เติมรหัสลงแถวกิจกรรมด้วย ฟีดจะได้โชว์ว่าเป็นของการ์ดไหน และไม่ต้องให้ AI เดาซ้ำ
+    if not refs and review_url:
+        refs = await _keys_linked_to_pr(session, repo, review_url)
+        if refs:
+            for event in saved:
+                event.task_ref = refs[0]
+            await session.commit()
+
     moved: list[tuple[Project, Task]] = []
     if status:
         moved = await _advance_referenced_tasks(session, repo, refs, status, branch, review_url)
@@ -652,7 +684,7 @@ async def webhook(
             )
 
     # commit ที่ลืมใส่รหัสงาน ให้ AI เดาให้ทีหลัง แล้วเก็บไว้รอคนยืนยัน
-    unmatched = [e.id for e, (*_, ref) in zip(saved, rows, strict=True) if not ref]
+    unmatched = [e.id for e in saved if not e.task_ref]
     if unmatched:
         background.add_task(_suggest_matches, repo, unmatched)
 
