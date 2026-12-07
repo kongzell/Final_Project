@@ -33,6 +33,9 @@ import "./App.css"
 /** ต่ำกว่าความกว้างนี้แถบซ้ายลอยทับบอร์ดแทนการกินพื้นที่ — ต้องตรงกับ @media ใน App.css */
 const NARROW_SIDEBAR = 900
 
+/** กลับมาที่แท็บถี่ ๆ ไม่ต้องโหลดใหม่ทุกครั้ง — สลับไปมาภายในเวลานี้ใช้ข้อมูลเดิม */
+const REFRESH_ON_RETURN_MS = 5_000
+
 export type Filters = { assigneeId: string | null; priority: PriorityId | null }
 
 export default function App() {
@@ -176,6 +179,27 @@ export default function App() {
     // oxlint-disable-next-line react/set-state-in-effect
     void refreshCases()
   }, [refreshAuth, refreshMembers, refreshProjects, refreshCases])
+
+  // บอร์ดไม่ได้อัปเดตแบบเรียลไทม์ — โหลดใหม่ตอนผู้ใช้กลับมาที่แท็บนี้แทน
+  // เช่น ไป merge PR บน GitHub แล้วสลับกลับมา จะเห็นการ์ดที่ webhook ย้ายให้โดยไม่ต้องกด F5
+  // focus กับ visibilitychange มักยิงคู่กัน — เว้นระยะไว้ จะได้ไม่โหลดซ้ำสองรอบติดกัน
+  const signedIn = auth?.member != null
+  useEffect(() => {
+    if (!signedIn) return
+    let last = Date.now()
+    const onReturn = () => {
+      if (document.visibilityState !== "visible" || Date.now() - last < REFRESH_ON_RETURN_MS) return
+      last = Date.now()
+      void refreshProjects()
+      void refreshCases()
+    }
+    window.addEventListener("focus", onReturn)
+    document.addEventListener("visibilitychange", onReturn)
+    return () => {
+      window.removeEventListener("focus", onReturn)
+      document.removeEventListener("visibilitychange", onReturn)
+    }
+  }, [signedIn, refreshProjects, refreshCases])
 
   // null เมื่อยังไม่มีโปรเจคสักใบ — หน้าจอจะแสดง empty state แทน
   const project = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null

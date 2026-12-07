@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { Commit, SystemHealth, WebhookEvent } from "../api"
 import { applySuggestion, getCommits, getSystemHealth, getWebhookEvents } from "../api"
 import { caseFileUrl } from "../api"
@@ -378,6 +378,8 @@ function ago(iso: string): string {
 
 /** โควตา GitHub แบบไม่ล็อกอินคือ 60 ครั้ง/ชม. ถามทุก 5 นาที = 12 ครั้ง/ชม. */
 const POLL_MS = 5 * 60 * 1000
+/** กลับมาที่แท็บแล้วดึงฟีดใหม่ได้ไม่ถี่กว่านี้ — ถ้าสลับแท็บบ่อยโควตาจะหมดเร็ว */
+const FEED_REFRESH_ON_RETURN_MS = 30_000
 
 function GithubActivity({
   projectId,
@@ -395,6 +397,8 @@ function GithubActivity({
   const [loading, setLoading] = useState(true)
   const [tick, setTick] = useState(0)
   const [applying, setApplying] = useState<string | null>(null)
+  /** โดน GitHub จำกัดจำนวนครั้งอยู่ — งดดึงอัตโนมัติ รอผู้ใช้กดรีเฟรชเอง */
+  const rateLimited = useRef(false)
 
   /** ยืนยันข้อเสนอ แล้วโหลด feed ใหม่เพื่อให้ข้อเสนอที่ใช้ไปแล้วหายออก */
   const apply = async (eventId: string) => {
@@ -429,8 +433,10 @@ function GithubActivity({
             : raw || "Could not load commits",
         )
         // โดนจำกัดแล้วอย่ายิงซ้ำอัตโนมัติ รอผู้ใช้กดรีเฟรชเอง
-        if (raw.includes("rate limit") && timer) clearInterval(timer)
+        rateLimited.current = raw.includes("rate limit")
+        if (rateLimited.current && timer) clearInterval(timer)
       } else {
+        rateLimited.current = false
         setNote(null)
       }
       setLoading(false)
@@ -443,6 +449,24 @@ function GithubActivity({
       clearInterval(timer)
     }
   }, [tick, projectId])
+
+  // กลับมาที่แท็บ (เช่น ไปเปิด PR บน GitHub มา) ให้ดึงฟีดใหม่ จะได้เห็นแถวใหม่กับข้อเสนอของ AI
+  // เว้นอย่างน้อย 30 วินาทีต่อรอบ เพราะรายการ commit กินโควตา GitHub API ที่จำกัดต่อชั่วโมง
+  useEffect(() => {
+    let last = Date.now()
+    const onReturn = () => {
+      if (document.visibilityState !== "visible" || rateLimited.current) return
+      if (Date.now() - last < FEED_REFRESH_ON_RETURN_MS) return
+      last = Date.now()
+      setTick((t) => t + 1)
+    }
+    window.addEventListener("focus", onReturn)
+    document.addEventListener("visibilitychange", onReturn)
+    return () => {
+      window.removeEventListener("focus", onReturn)
+      document.removeEventListener("visibilitychange", onReturn)
+    }
+  }, [])
 
   const rows: FeedRow[] = [
     ...events.map((e) => ({
