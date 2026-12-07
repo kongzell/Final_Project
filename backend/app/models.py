@@ -572,6 +572,12 @@ class WebhookEvent(Base):
     #: repo ต้นทาง (owner/name) — ใช้กรองฟีดให้เห็นเฉพาะโปรเจคที่ตัวเองอยู่
     #: NULL = แถวเก่าที่เดา repo ไม่ได้ จะไม่ถูกแสดงให้ใครเห็น
     repo: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    #: branch ของโค้ดที่ส่งมา (ไม่เก็บ branch หลัก) — ยืนยันข้อเสนอแล้วการ์ดจำ branch นี้ไว้
+    #: push / PR ครั้งต่อไปจาก branch เดียวกันจะตามการ์ดไปเองโดยไม่ต้องเขียนรหัสงาน
+    branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    #: เหตุการณ์นี้พาการ์ดไปสถานะไหน (review / in-progress / complete) — NULL = ไม่ย้ายการ์ด
+    #: ใช้ย้อนดูตอนยืนยันข้อเสนอช้ากว่าเหตุการณ์ เช่น กดยืนยันหลังจาก PR ถูกปิดไปแล้ว
+    target_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     #: งานที่ AI เดาว่า commit นี้น่าจะหมายถึง — ใช้ตอนที่ commit ไม่ได้เขียนรหัสมา
     #: เป็นแค่ข้อเสนอ ต้องมีคนกดยืนยันถึงจะย้ายการ์ด

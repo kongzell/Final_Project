@@ -11,7 +11,7 @@ import re
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
-from sqlalchemy import desc, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ai, commit_rules, notify
@@ -119,21 +119,86 @@ async def _advance_referenced_tasks(
     return moved
 
 
-async def _keys_linked_to_pr(session: AsyncSession, repo: str | None, pr_url: str) -> list[str]:
-    """รหัสงานของการ์ดที่เคยผูกกับ PR นี้ไว้แล้ว (เก็บลิงก์ไว้ใน review_url)
+async def _keys_linked_to_code(
+    session: AsyncSession, repo: str | None, pr_url: str | None, branch: str | None
+) -> list[str]:
+    """รหัสงานของการ์ดที่ยังไม่ปิดซึ่งผูกกับ PR หรือ branch นี้ไว้แล้ว
 
-    ใช้ตอน PR ไม่ได้เขียนรหัสงานในชื่อหรือรายละเอียด เช่น การ์ดที่ย้ายมาเพราะกดยืนยันข้อเสนอ AI
-    ถ้าไม่ดูลิงก์ ปิด PR / merge / Request changes ครั้งต่อมาจะไม่ทำให้การ์ดขยับเลย
+    ใช้ตอน commit / PR ไม่ได้เขียนรหัสงาน — การ์ดผูกไว้ได้จากการยืนยันข้อเสนอ AI ครั้งแรก
+    หรือจาก commit ที่เคยมีรหัสงาน หลังจากนั้นงานจาก PR / branch เดียวกันตามการ์ดไปเองทั้งหมด
+    ดูลิงก์ PR ก่อน เพราะชี้ได้ตรงกว่า ไม่เจอค่อยดู branch
+    งานที่ปิดแล้วไม่นับ — branch เดิมถูกเอามาใช้กับงานใบใหม่ได้ (เช่น test123 ใช้ซ้ำหลายรอบ)
     """
-    if not repo:
+    if not repo or not (pr_url or branch):
         return []
     projects = {p.id: p for p in await _projects_for_repo(session, repo)}
     if not projects:
         return []
-    linked = await session.scalars(
-        select(Task).where(Task.project_id.in_(projects), Task.review_url == pr_url)
-    )
-    return [projects[t.project_id].task_key(t) for t in linked]
+    open_tasks = select(Task).where(Task.project_id.in_(projects), Task.status != "complete")
+    for column, value in ((Task.review_url, pr_url), (Task.branch, branch)):
+        if not value:
+            continue
+        linked = list(await session.scalars(open_tasks.where(column == value)))
+        if linked:
+            return [projects[t.project_id].task_key(t) for t in linked]
+    return []
+
+
+async def _link_task_to_code(
+    session: AsyncSession, task: Task, pr_url: str | None, branch: str | None
+) -> None:
+    """ผูกการ์ดกับ PR / branch — PR หรือ branch หนึ่งเป็นของการ์ดที่ยังไม่ปิดได้ใบเดียว
+
+    การ์ดใบอื่นที่ผูกค่าเดียวกันอยู่ถูกปลดออก ไม่งั้นปิด PR ทีเดียวการ์ดสองใบขยับพร้อมกัน
+    """
+    if pr_url:
+        task.review_url = pr_url
+    if branch:
+        task.branch = branch
+    for column, value in ((Task.review_url, pr_url), (Task.branch, branch)):
+        if not value:
+            continue
+        others = await session.scalars(
+            select(Task).where(
+                Task.project_id == task.project_id,
+                Task.id != task.id,
+                Task.status != "complete",
+                column == value,
+            )
+        )
+        for other in others:
+            setattr(other, column.key, None)
+
+
+async def _latest_code_status(
+    session: AsyncSession, event: WebhookEvent, pr_url: str | None
+) -> str:
+    """ขั้นล่าสุดของโค้ดชุดเดียวกับแถวนี้ (PR / branch เดียวกัน) นับจากแถวนี้เป็นต้นไป
+
+    ใช้ตอนยืนยันข้อเสนอช้ากว่าเหตุการณ์ เช่น เปิด PR -> ปิด PR -> ค่อยกดยืนยัน
+    ถ้าไม่ย้อนดู การ์ดจะค้างอยู่ที่รอตรวจทั้งที่ PR ถูกปิดไปแล้ว
+    แถวเก่าก่อนมีคอลัมน์ target_status นับเป็นการส่งตรวจ ตามพฤติกรรมเดิม
+    """
+    match = []
+    if pr_url:
+        match.append(WebhookEvent.url == pr_url)
+    if event.branch:
+        match.append(WebhookEvent.branch == event.branch)
+    if match:
+        latest = await session.scalar(
+            select(WebhookEvent)
+            .where(
+                WebhookEvent.repo == event.repo,
+                WebhookEvent.target_status.is_not(None),
+                WebhookEvent.received_at >= event.received_at,
+                or_(*match),
+            )
+            .order_by(desc(WebhookEvent.received_at))
+            .limit(1)
+        )
+        if latest is not None and latest.target_status:
+            return latest.target_status
+    return event.target_status or "review"
 
 
 def _code_location(event: str, payload: dict) -> tuple[str | None, str | None]:
@@ -583,7 +648,11 @@ async def apply_suggestion(
     me: Member = Depends(require_member),
     session: AsyncSession = Depends(get_session),
 ) -> TaskOut:
-    """ยืนยันข้อเสนอของ AI แล้วย้ายการ์ดไป "รอตรวจ"
+    """ยืนยันข้อเสนอของ AI — ผูกการ์ดกับโค้ดชุดนั้น แล้วย้ายการ์ดไปตามขั้นล่าสุดของโค้ด
+
+    ยืนยันครั้งเดียวพอ การ์ดจำ PR / branch ไว้ งานครั้งต่อไปจาก PR / branch เดียวกันตามมาเอง
+    ยืนยันช้ากว่าเหตุการณ์ได้ — ถ้า PR ถูกปิดหรือ merge ไปก่อนกดยืนยัน การ์ดจะไปที่ขั้นนั้นเลย
+    ไม่ค้างอยู่ที่รอตรวจ
 
     เจ้าของโปรเจคเท่านั้น เพราะเป็นการเปลี่ยนสถานะงานของทีม
     ลบข้อเสนอทิ้งหลังใช้ จะได้ไม่ค้างให้กดซ้ำ
@@ -600,18 +669,52 @@ async def apply_suggestion(
     if project is None or not project.can_manage(me.id):
         raise HTTPException(403, "Only the project owner or an admin can confirm a suggestion")
 
+    # แถวของ PR ให้ลิงก์หน้า PR มาใน url (แถว review ชี้ไปที่ตัว review ไม่ใช่หน้า PR จึงไม่ใช้)
+    pr_url = event.url if event.event == "pull_request" else None
+    await _link_task_to_code(session, task, pr_url, event.branch)
+
     if task.status != "complete":
-        apply_status_change(task, "review")
+        latest = await _latest_code_status(session, event, pr_url)
+        if latest == "in-progress":
+            # PR ถูกปิดโดยไม่ merge / ขอแก้ไปแล้ว — ผ่านรอตรวจก่อน จะได้นับเป็นการตีกลับเหมือนมาจาก webhook
+            if task.status != "review":
+                apply_status_change(task, "review")
+            apply_status_change(task, "in-progress")
+            if not task.assignees:
+                apply_status_change(task, "todo")
+        else:
+            apply_status_change(task, latest)
+            if latest == "complete":
+                await archive_attachments(session, project, task)
 
-    # ยืนยันจากแถวของ PR — จำลิงก์ PR ไว้ที่การ์ด ปิด / merge / Request changes ครั้งต่อมาจะได้ตามมาถูกใบ
-    # (แถว review ใช้ไม่ได้ เพราะลิงก์ของแถวนั้นชี้ไปที่ตัว review ไม่ใช่หน้า PR)
-    if event.event == "pull_request" and event.url:
-        task.review_url = event.url
-
+    key = project.task_key(task)
     event.suggested_task_id = None
     event.suggest_confidence = None
     event.suggest_reason = None
-    event.task_ref = project.task_key(task)
+    event.task_ref = key
+
+    # แถวอื่นของโค้ดชุดเดียวกัน (commit / เปิด PR) ไม่ต้องให้กดยืนยันซ้ำแล้ว
+    for column, value in ((WebhookEvent.url, pr_url), (WebhookEvent.branch, event.branch)):
+        if not value:
+            continue
+        siblings = await session.scalars(
+            select(WebhookEvent).where(
+                WebhookEvent.repo == event.repo,
+                WebhookEvent.id != event.id,
+                WebhookEvent.task_ref.is_(None),
+                column == value,
+                # branch ถูกใช้ซ้ำได้ — แถวเก่าของงานรอบก่อนไม่นับ เว้นแต่ AI ก็เดาว่าเป็นการ์ดนี้เหมือนกัน
+                or_(
+                    WebhookEvent.received_at >= event.received_at,
+                    WebhookEvent.suggested_task_id == task.id,
+                ),
+            )
+        )
+        for row in siblings:
+            row.task_ref = key
+            row.suggested_task_id = None
+            row.suggest_confidence = None
+            row.suggest_reason = None
 
     await session.commit()
     await session.refresh(task)
@@ -643,9 +746,19 @@ async def webhook(
     payload = await request.json()
     repo = (payload.get("repository") or {}).get("full_name")
     rows = _summarize(x_github_event, payload)
+    status = _target_status(x_github_event, payload)
+    branch, review_url = _code_location(x_github_event, payload)
     saved = [
         WebhookEvent(
-            event=x_github_event, summary=summary, actor=actor, url=url, task_ref=ref, repo=repo
+            event=x_github_event,
+            summary=summary,
+            actor=actor,
+            url=url,
+            task_ref=ref,
+            repo=repo,
+            # เก็บไว้ให้ตอนยืนยันข้อเสนอทีหลัง ย้อนดูได้ว่าโค้ดชุดนี้ไปถึงขั้นไหนแล้ว
+            branch=branch,
+            target_status=status,
         )
         for summary, actor, url, ref in rows
     ]
@@ -653,13 +766,11 @@ async def webhook(
     await session.commit()
 
     refs = [ref for *_, ref in rows if ref]
-    status = _target_status(x_github_event, payload)
-    branch, review_url = _code_location(x_github_event, payload)
 
-    # PR ไม่ได้เขียนรหัสงาน แต่มีการ์ดผูกลิงก์ PR นี้ไว้แล้ว — ถือว่าอ้างถึงการ์ดนั้น
+    # ไม่ได้เขียนรหัสงาน แต่ PR / branch นี้ผูกกับการ์ดไว้แล้ว — ถือว่าอ้างถึงการ์ดนั้น
     # เติมรหัสลงแถวกิจกรรมด้วย ฟีดจะได้โชว์ว่าเป็นของการ์ดไหน และไม่ต้องให้ AI เดาซ้ำ
-    if not refs and review_url:
-        refs = await _keys_linked_to_pr(session, repo, review_url)
+    if not refs:
+        refs = await _keys_linked_to_code(session, repo, review_url, branch)
         if refs:
             for event in saved:
                 event.task_ref = refs[0]
@@ -684,7 +795,9 @@ async def webhook(
             )
 
     # commit ที่ลืมใส่รหัสงาน ให้ AI เดาให้ทีหลัง แล้วเก็บไว้รอคนยืนยัน
-    unmatched = [e.id for e in saved if not e.task_ref]
+    # เดาเฉพาะเหตุการณ์ที่เป็นการส่งงานเข้าตรวจ (push / เปิด PR) — PR ที่ปิดหรือรีวิวไม่ต้องเดา
+    # เพราะยืนยันจากแถวเปิด PR ทีหลังได้ และระบบจะย้อนดูให้เองว่า PR ถูกปิดหรือ merge ไปแล้วหรือยัง
+    unmatched = [e.id for e in saved if not e.task_ref and status == "review"]
     if unmatched:
         background.add_task(_suggest_matches, repo, unmatched)
 
