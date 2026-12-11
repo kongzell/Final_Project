@@ -378,8 +378,8 @@ function Workspace({
                   spaceName={(id) => id === c.id ? "this team" : directory.find((d) => d.id === id)?.title ?? "another team"}
                   canCancel={(r) => canManage || r.requestedBy === currentMemberId}
                   onCancel={(rid) => void run(() => onCancelRequest(c.id, rid))}
-                  onAdd={project ? () => setAddingFor(project) : undefined}
-                  onRequest={project ? () => setRequestingFor(project) : undefined}
+                  onAdd={project && canManageAs(project, currentMemberId) ? () => setAddingFor(project) : undefined}
+                  onRequest={project && canManageAs(project, currentMemberId) ? () => setRequestingFor(project) : undefined}
                 />
               ))}
             </section>
