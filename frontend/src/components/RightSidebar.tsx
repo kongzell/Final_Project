@@ -317,14 +317,17 @@ function ProjectDocumentsPanel({
         )}
       </div>
 
-      <div className="rs-doc-btns">
-        <button type="button" className="rs-add-member" onClick={onAdd}>
-          <IconPlus size={14} /> Add document
-        </button>
-        <button type="button" className="rs-add-member is-ghost" onClick={onRequest} title="Ask a team for a document for this project">
-          Request
-        </button>
-      </div>
+      {/* ทั้งสองปุ่มผูกเอกสารกับโปรเจคนี้ — API ให้เฉพาะเจ้าของ/admin ของโปรเจค จึงซ่อนจากสมาชิก */}
+      {canManage && (
+        <div className="rs-doc-btns">
+          <button type="button" className="rs-add-member" onClick={onAdd}>
+            <IconPlus size={14} /> Add document
+          </button>
+          <button type="button" className="rs-add-member is-ghost" onClick={onRequest} title="Ask a team for a document for this project">
+            Request
+          </button>
+        </div>
+      )}
     </section>
   )
 }
